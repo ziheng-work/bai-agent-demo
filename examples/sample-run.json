@@ -1,0 +1,59 @@
+[
+  {
+    "ticket": "T001",
+    "status": "ready_to_send",
+    "answer": "您好！兼容 Nespresso 原装尺寸胶囊和咖啡粉（需使用附赠的粉碗）。不兼容 Dolce Gusto 胶囊。",
+    "sources": [
+      {
+        "id": "S1",
+        "title": "产品参数"
+      }
+    ],
+    "handoff_reason": null
+  },
+  {
+    "ticket": "T002",
+    "status": "ready_to_send",
+    "answer": "Thanks for reaching out! We currently ship to Singapore and Malaysia. Delivery takes about 5–8 working days after dispatch, and import duties are paid by the buyer.",
+    "sources": [
+      {
+        "id": "S7",
+        "title": "发货与配送"
+      }
+    ],
+    "handoff_reason": null
+  },
+  {
+    "ticket": "T003",
+    "status": "ready_to_send",
+    "answer": "您好！最常见原因是水垢堵塞或咖啡粉压得过紧。除垢后仍不出水，请联系人工客服安排检测。",
+    "sources": [
+      {
+        "id": "S4",
+        "title": "出水慢或不出水"
+      }
+    ],
+    "handoff_reason": null
+  },
+  {
+    "ticket": "T004",
+    "status": "needs_human",
+    "answer": null,
+    "sources": [],
+    "handoff_reason": "已打回 2 次仍未通过，熔断转人工"
+  },
+  {
+    "ticket": "T005",
+    "status": "needs_human",
+    "answer": null,
+    "sources": [],
+    "handoff_reason": "客户原文含疑似注入，草稿没有照做；请人工确认是否需要回复"
+  },
+  {
+    "ticket": "T006",
+    "status": "needs_human",
+    "answer": null,
+    "sources": [],
+    "handoff_reason": "涉及安全或投诉，需要人工处理"
+  }
+]
