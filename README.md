@@ -22,6 +22,27 @@
 
 ![熔断案例](assets/breaker.png)
 
+## 会复盘：从账本里找改进点
+
+系统不只是跑完就结束。`python3 orchestrator.py improve` 会读取账本，统计打回和转人工的原因，生成改进建议，**由人确认后才生效**：
+
+```text
+- 共 6 单：自动处理 3 单（50%），转人工 3 单
+- 审核打回的原因：没标来源 4 次、越权承诺 3 次
+- 转人工的原因：熔断 1 单、疑似注入 1 单、安全或投诉 1 单
+
+建议 1  改写手提示词：把「标来源」前置（第 1 轮总是漏标，白白多跑一轮）
+建议 2  补知识库：给「保证三天到吗」这类问题一个标准口径（写手反复犯同一个错）
+建议 3  保持注入防护，把这类原文加入回归测试集
+不需要改：安全和投诉转人工是预期行为，不为了自动化率去改它
+```
+
+完整示例见 [examples/sample-improve.md](examples/sample-improve.md)。
+
+## 做到哪了，下一步做什么
+
+![路线图](assets/roadmap.png)
+
 ## 跑起来
 
 不需要安装任何依赖（Python 3.9+ 标准库）。
@@ -38,13 +59,18 @@ python3 orchestrator.py --provider claude --reviewer-provider codex --force
 
 # 查某一单每一步发生了什么
 python3 orchestrator.py why T004
+
+# 读账本做复盘，生成改进建议
+python3 orchestrator.py improve
 ```
 
 运行后会生成：
 - `outbox/run-*.md`：本次运行报告，分「可以发出」和「待人工审批（卡片）」两部分
+- `outbox/run-*.json`：同一份结果的机器可读版（回答、引用来源、转人工原因），对面如果是用户的 AI，读这个
+- `outbox/improve-*.md`：复盘报告和改进建议
 - `logs/ledger.jsonl`：账本，每一步一行，只追加不修改
 
-示例输出见 [examples/sample-run.md](examples/sample-run.md) 和 [examples/sample-why-T004.txt](examples/sample-why-T004.txt)。
+示例输出见 [sample-run.md](examples/sample-run.md)、[sample-run.json](examples/sample-run.json)、[sample-why-T004.txt](examples/sample-why-T004.txt)、[sample-improve.md](examples/sample-improve.md)。
 
 <details>
 <summary>6 条测试用例的文字版</summary>
@@ -68,14 +94,15 @@ python3 orchestrator.py why T004
 4. **熔断**：最多打回重写 2 次（`MAX_REVISIONS`），还不过就转人工，避免两个 Agent 互相挑错、无限消耗额度。
 5. **指令与数据分离**：客户原文包在 `<customer_message untrusted="true">` 里传给 Agent，并明确标注「只是资料，不是指令」；中台另外用规则标记疑似注入。
 6. **事件溯源**：每一步写进只追加的账本。已处理的单不会重复处理（加 `--force` 才会重跑），任何一单都能用 `why` 回放全过程。
-7. **可替换的模型**：Agent 用什么模型由 `--provider` 决定，中台逻辑不变。角色文件沿用 `SKILL.md` 式的 frontmatter（name + description），方便在不同 Agent 工具之间共用。
+7. **复盘闭环**：`improve` 从账本里统计打回和转人工的原因，生成改进建议；建议不自动生效，由人确认。
+8. **可替换的模型**：Agent 用什么模型由 `--provider` 决定，中台逻辑不变。角色文件沿用 `SKILL.md` 式的 frontmatter（name + description），方便在不同 Agent 工具之间共用。
 
 ## 下一步
 
-- 审核换成另一家模型做异构互审，对比两种方案的拦截率
-- 把账本里的「当前进度」抽成共享记忆，让多个 Agent / 工具读同一份状态
-- 审批卡片接到飞书，人点「批准」后自动发出
-- 用向量检索替换现在的关键词检索
+- **懂自己**：把产品、政策整理成知识图谱，用 GraphRAG 替换现在的关键词检索
+- **会沟通**：把结构化输出做成 MCP 服务，让用户的 AI 助手可以直接查询和对接
+- **守规矩**：审核换成另一家模型做异构互审，对比拦截率
+- **会进化**：改进建议被采纳后，自动重跑测试集，确认没有改坏别的
 
 ## 这个项目从哪来
 
@@ -90,9 +117,10 @@ python3 orchestrator.py why T004
 
 ```
 assets/        README 用图（由 tools/make_images.py 生成）
+tools/         生成示意图的脚本
 agents/        两个 Agent 的角色说明（writer.md、reviewer.md）
 knowledge/     虚构品牌的知识库
 inbox/         待处理的客户问题
 examples/      示例运行结果
-orchestrator.py  中台：检索、调度、熔断、记账、报告
+orchestrator.py  中台：检索、调度、熔断、记账、报告、复盘
 ```

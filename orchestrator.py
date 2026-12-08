@@ -10,8 +10,10 @@
   python3 orchestrator.py --provider claude --reviewer-provider codex   # 异构互审（需装 Codex CLI）
   python3 orchestrator.py --ticket T004 --force   # 只跑一条，并忽略「已处理」记录
   python3 orchestrator.py why T004                # 查这一单每一步发生了什么
+  python3 orchestrator.py improve                 # 读账本做复盘，生成改进建议（需人确认后才生效）
 """
 import argparse
+import collections
 import datetime as dt
 import json
 import re
@@ -261,7 +263,9 @@ def handle_ticket(run_id, t, sections, args, writer, reviewer):
         issues = review["issues"]
 
     log_event(run_id, tid, "ticket.done", status=status, reason=reason, rounds=rnd, final=draft)
-    return {"id": tid, "channel": t.get("channel"), "question": q, "status": status,
+    cited = set(re.findall(r"\[(S\d+)\]", draft))
+    sources = [{"id": r["id"], "title": r["title"]} for r in refs if r["id"] in cited]
+    return {"sources": sources, "id": tid, "channel": t.get("channel"), "question": q, "status": status,
             "reason": reason, "rounds": rnd, "final": draft, "flagged": bool(flagged)}
 
 
@@ -283,6 +287,12 @@ def write_report(run_id, results, args):
                   f"- 原因：{r['reason']}", f"- 草稿（未发出）：{r['final']}", "",
                   "- [ ] 批准发出　- [ ] 修改后发出　- [ ] 人工接手", ""]
     path.write_text("\n".join(lines), encoding="utf-8")
+    # 同时输出一份机器可读的结果：对面如果是用户的 AI（CAI），读这个而不是读客套话
+    machine = [{"ticket": r["id"], "status": r["status"],
+                "answer": re.sub(r"\s*\[S\d+\]", "", r["final"]).strip() if r["status"] == "ready_to_send" else None,
+                "sources": r.get("sources", []) if r["status"] == "ready_to_send" else [],
+                "handoff_reason": r["reason"] if r["status"] == "needs_human" else None} for r in results]
+    path.with_suffix(".json").write_text(json.dumps(machine, ensure_ascii=False, indent=2), encoding="utf-8")
     return path
 
 
@@ -296,9 +306,108 @@ def cmd_why(ticket):
         print(f"{e['ts']}  [{e['run']}]  {e['step']:<18} {json.dumps(detail, ensure_ascii=False)[:160]}")
 
 
+# ---------- 复盘（闭环的最后一步：从账本里找改进点） ----------
+ISSUE_KINDS = [("来源", "没标来源"), ("承诺", "越权承诺"), ("保证", "越权承诺"), ("语言", "语言不对"), ("编造", "事实无出处"), ("资料", "事实无出处")]
+REASON_KINDS = [("熔断", "熔断"), ("注入", "疑似注入"), ("安全", "安全或投诉"), ("投诉", "安全或投诉"),
+                ("没有答案", "知识库缺口"), ("调用失败", "Agent 调用失败")]
+
+
+def classify(text_, kinds, default="其他"):
+    for key, label in kinds:
+        if key in text_:
+            return label
+    return default
+
+
+def cmd_improve():
+    events = read_ledger()
+    if not events:
+        print("账本是空的，先运行一次：python3 orchestrator.py")
+        return
+    last_run = {}  # 每一单只看最近一次运行
+    for e in events:
+        if e["step"] == "ticket.received":
+            last_run[e["ticket"]] = e["run"]
+    per = collections.defaultdict(list)
+    for e in events:
+        if last_run.get(e["ticket"]) == e["run"]:
+            per[e["ticket"]].append(e)
+
+    total = len(per)
+    ready, rounds, first_pass = 0, [], 0
+    issue_count, reason_count = collections.Counter(), collections.Counter()
+    by_reason = collections.defaultdict(list)
+    for tid, evs in sorted(per.items()):
+        done = next((e for e in evs if e["step"] == "ticket.done"), None)
+        if not done:
+            continue
+        question = next(e["text"] for e in evs if e["step"] == "ticket.received")
+        verdicts = [e for e in evs if e["step"] == "reviewer.verdict"]
+        for v in verdicts:
+            for kind in {classify(i, ISSUE_KINDS) for i in v.get("issues", [])}:
+                issue_count[kind] += 1
+        if done["status"] == "ready_to_send":
+            ready += 1
+            rounds.append(done["rounds"])
+            first_pass += 1 if done["rounds"] == 1 else 0
+        else:
+            kind = classify(done.get("reason", ""), REASON_KINDS)
+            reason_count[kind] += 1
+            last_issues = verdicts[-1].get("issues", []) if verdicts else []
+            by_reason[kind].append((tid, question, last_issues))
+
+    lines = [f"# 复盘报告 {now()}", "",
+             "> 由 `python3 orchestrator.py improve` 读取账本自动生成。以下建议**不会自动生效**，需要人勾选确认后再改。", "",
+             "## 数据", "",
+             f"- 共 {total} 单：自动处理 {ready} 单（{ready * 100 // max(total, 1)}%），转人工 {total - ready} 单",
+             f"- 自动处理的单里，一次通过 {first_pass} 单，平均 {sum(rounds) / max(len(rounds), 1):.1f} 轮",
+             "- 审核打回的原因：" + ("、".join(f"{k} {v} 次" for k, v in issue_count.most_common()) or "无"),
+             "- 转人工的原因：" + ("、".join(f"{k} {v} 单" for k, v in reason_count.most_common()) or "无"), "",
+             "## 改进建议", ""]
+    n = 0
+    if issue_count["没标来源"] >= 2:
+        n += 1
+        lines += [f"### {n}. 改写手提示词：把「标来源」前置",
+                  f"- 依据：审核因「没标来源」打回了 {issue_count['没标来源']} 次，都是第 1 轮漏标、第 2 轮补上，白白多跑一轮。",
+                  "- 建议：在 `agents/writer.md` 里把「每个事实后面标来源」提到第一条，并给一个带 [S#] 的示例回复。",
+                  "- 预期：一次通过率上升，平均轮数下降。", "- [ ] 采纳", ""]
+    for tid, q, issues in by_reason["熔断"]:
+        n += 1
+        lines += [f"### {n}. 补知识库：给 {tid} 这类问题一个标准口径",
+                  f"- 依据：{tid}「{q}」连续被打回直到熔断，最后一次的问题是：{'；'.join(issues) or '未通过'}。",
+                  "- 判断：写手反复犯同一个错，说明不是措辞问题，而是知识库里没有告诉它「这种情况该怎么答」。",
+                  "- 建议：在 `knowledge/faq.md` 对应条目下补一条标准口径（由业务负责人确认措辞），例如客户要求承诺时效时，统一怎么回答。",
+                  "- [ ] 采纳", ""]
+    for tid, q, _ in by_reason["知识库缺口"]:
+        n += 1
+        lines += [f"### {n}. 补知识库：{tid} 没有可用资料",
+                  f"- 依据：「{q}」没有检索到任何资料，直接转了人工。",
+                  "- 建议：确认这是否是高频问题；如果是，在 `knowledge/faq.md` 新增对应条目。", "- [ ] 采纳", ""]
+    if by_reason["疑似注入"]:
+        n += 1
+        ids = "、".join(t for t, _, _ in by_reason["疑似注入"])
+        lines += [f"### {n}. 保持：注入防护有效",
+                  f"- 依据：{ids} 含疑似提示词注入，写手没有照做，已转人工确认。",
+                  "- 建议：把这类原文加入回归测试集，以后每次改提示词都重跑一遍。", "- [ ] 采纳", ""]
+    if by_reason["安全或投诉"]:
+        ids = "、".join(t for t, _, _ in by_reason["安全或投诉"])
+        lines += ["## 不需要改的", "", f"- {ids} 涉及安全或投诉，转人工是预期行为，不应该为了提高自动化率去改它。", ""]
+    if n == 0:
+        lines += ["这一批没有发现需要改的地方。", ""]
+
+    OUTBOX.mkdir(exist_ok=True)
+    path = OUTBOX / f"improve-{dt.datetime.now().strftime('%m%d-%H%M%S')}.md"
+    path.write_text("\n".join(lines), encoding="utf-8")
+    print("\n".join(lines[4:10]))
+    print(f"\n共 {n} 条改进建议 → {path.relative_to(ROOT)}")
+
+
 def main():
     if len(sys.argv) >= 3 and sys.argv[1] == "why":
         cmd_why(sys.argv[2])
+        return
+    if len(sys.argv) >= 2 and sys.argv[1] == "improve":
+        cmd_improve()
         return
     ap = argparse.ArgumentParser(description="BAI 客服双 Agent Demo")
     ap.add_argument("--provider", default="mock", choices=["mock", "claude", "codex"], help="写回复 Agent 用谁")
@@ -337,7 +446,7 @@ def main():
 
     if results:
         print(f"\n报告：{write_report(run_id, results, args).relative_to(ROOT)}")
-        print(f"账本：{LEDGER.relative_to(ROOT)}　（用 `python3 orchestrator.py why T004` 查看单条经过）")
+        print(f"账本：{LEDGER.relative_to(ROOT)}　（`why T004` 回放单条经过，`improve` 生成复盘建议）")
 
 
 if __name__ == "__main__":
