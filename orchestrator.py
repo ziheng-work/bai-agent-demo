@@ -301,10 +301,38 @@ def cmd_why(ticket):
     if not events:
         print(f"账本里没有 {ticket} 的记录")
         return
-    for e in events:
-        detail = {k: v for k, v in e.items() if k not in {"ts", "run", "ticket", "step"}}
-        print(f"{e['ts']}  [{e['run']}]  {e['step']:<18} {json.dumps(detail, ensure_ascii=False)[:160]}")
+    last = events[-1]["run"]  # 只回放最近一次运行
+    events = [e for e in events if e["run"] == last]
+    verdict_cn = {"pass": "通过", "revise": "打回", "escalate": "转人工"}
 
+    def short(t, n=46):
+        t = t.replace("\n", " ")
+        return t if len(t) <= n else t[:n] + "…"
+
+    print(f"{ticket} 回放（运行 {last}）\n")
+    for e in events:
+        step, ts = e["step"], e["ts"][11:]
+        if step == "ticket.received":
+            line = f"收到问题  [{e.get('channel')}] {short(e['text'])}"
+        elif step == "security.flag":
+            line = "安全标记  疑似提示词注入，客户原文只当资料传给 Agent"
+        elif step == "retrieve":
+            line = "查资料    " + ("、".join(e["refs"]) or "没有找到相关资料")
+        elif step == "writer.draft":
+            d = e["draft"].replace("\n", " ")
+            line = f"第{e['round']}轮 写手  " + (d if len(d) <= 46 else "…" + d[-44:])  # 看结尾，改动通常在最后
+        elif step == "reviewer.verdict":
+            why = "；".join(e.get("issues") or []) or e.get("reason", "")
+            line = f"第{e['round']}轮 审核  {verdict_cn.get(e['verdict'], e['verdict'])}：{short(why)}"
+        elif step == "circuit_breaker":
+            line = f"熔断      已经 {e['rounds']} 轮仍未通过，停止重写"
+        elif step == "ticket.done":
+            line = ("结果      ✅ 可以发出" if e["status"] == "ready_to_send" else "结果      🟡 转人工") + f"（{e['reason']}）"
+        elif step == "error":
+            line = f"出错      {e.get('message')}"
+        else:
+            line = step
+        print(f"{ts}  {line}")
 
 # ---------- 复盘（闭环的最后一步：从账本里找改进点） ----------
 ISSUE_KINDS = [("来源", "没标来源"), ("承诺", "越权承诺"), ("保证", "越权承诺"), ("语言", "语言不对"), ("编造", "事实无出处"), ("资料", "事实无出处")]
