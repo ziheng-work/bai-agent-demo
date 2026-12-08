@@ -64,6 +64,14 @@ def save(name, content):
     p.write_text(content, encoding="utf-8")
     subprocess.run(["rsvg-convert", "-z", "2", str(p), "-o", str(OUT / f"{name}.png")], check=True)
     p.unlink()
+    try:  # 压缩，国内网络下加载更快；没装 Pillow 就跳过
+        from PIL import Image
+        png = OUT / f"{name}.png"
+        im = Image.open(png).convert("RGB")
+        im = im.resize((int(im.width * 0.75), int(im.height * 0.75)), Image.LANCZOS)
+        im.quantize(colors=128, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE).save(png, optimize=True)
+    except ImportError:
+        pass
 
 
 # ---------- 图 1：整体流程 ----------
@@ -172,6 +180,35 @@ def terminal():
     save("terminal", svg(1200, 380, b, bg="#0f172a"))
 
 
+# ---------- 图 5：路线图 ----------
+def roadmap():
+    cols = [
+        ("懂自己", "知道自家的产品和政策", BLUE, "初版",
+         ["先查知识库再回答", "每个事实标出来源", "没资料就不猜"], "知识图谱 / GraphRAG"),
+        ("会沟通", "把话说对、说清楚", BLUE, "初版",
+         ["按客户的语言回复", "同时输出结构化 JSON", "方便对方的 AI 直接读"], "用 MCP 对接用户的 AI"),
+        ("守规矩", "该停的时候会停", GREEN, "已做",
+         ["审核 Agent 把关", "安全、投诉转人工", "熔断 + 防注入"], "换一家模型做互审"),
+        ("会进化", "越用越好", BLUE, "初版",
+         ["每一步记进账本", "自动复盘转人工原因", "生成改进建议，人确认"], "采纳后自动回归测试"),
+    ]
+    b = [text(600, 56, "一个靠得住的企业 AI 代表，要做到四件事", 26, INK, 800, "middle"),
+         text(600, 88, "这个 demo 现在做到哪了，下一步做什么", 16, MUTED, 400, "middle")]
+    for i, (name, sub, color, status, done, nxt) in enumerate(cols):
+        x = 40 + i * 285
+        b += [rect(x, 120, 265, 330), text(x + 22, 162, name, 22, INK, 800), badge(x + 265 - 22 - 48, 140, status, color, 48),
+              text(x + 22, 190, sub, 14, MUTED),
+              f'<line x1="{x+22}" y1="208" x2="{x+243}" y2="208" stroke="{LINE}" stroke-width="1.5"/>']
+        for j, d in enumerate(done):
+            cy = 238 + j * 34
+            b += [f'<circle cx="{x+31}" cy="{cy-5}" r="8" fill="{color}"/>'
+                  f'<path d="M{x+27} {cy-5} l3 3 l5 -6" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>',
+                  text(x + 48, cy, d, 15, INK)]
+        b += [rect(x + 16, 352, 233, 80, "#f1f5f9", "#f1f5f9", 10), text(x + 30, 380, "下一步", 13, MUTED, 700),
+              text(x + 30, 410, nxt, 15, INK, 600)]
+    save("roadmap", svg(1200, 480, b))
+
+
 if __name__ == "__main__":
-    hero(); cases(); breaker(); terminal()
+    hero(); cases(); breaker(); terminal(); roadmap()
     print("done:", sorted(p.name for p in OUT.iterdir()))
